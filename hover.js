@@ -1,8 +1,11 @@
 // Extras for LoveBridge's board summary ("BOARDS"):
 //   - a column with a small diagram of the players at each table (and narrower team columns)
 //   - click an opening lead     -> step through the play in an extra row below it
+//     (also on the match score card)
 //
-// Hover previews there and on the match score card:
+// Tables page: the same player diagrams, one column per room.
+//
+// Hover previews on the board summary and the match score card:
 //   - hover a contract          -> full auction at that table, with player names
 //   - hover "Open" / "Closed"   -> players sitting at that table
 //
@@ -73,6 +76,7 @@
       view, tableId, line, cells,
       sessionId: view.screenMiniSession.miniSessionId,
       room: isOpen ? 'OP' : 'CL',
+      ns: isOpen ? line.registrations.HOME : line.registrations.VISITING,
       board: view.board,
       round: view.round != null ? view.round : line.round,
       result: isOpen ? line.openResult : line.closedResult
@@ -88,30 +92,38 @@
   }
 
   // Match score card: one row per board, open room on the left, closed on the right.
-  function describeScoreCardCell(cell) {
-    const heading = cell.classList.contains('score--room');
-    if (!heading && !cell.closest('.score--container tbody')) return null;
+  const scoreCardView = el =>
+    findComponent(el, inst => hasData('match')(inst) && 'showTeamBox' in inst.data);
 
-    const view = findComponent(cell, inst => hasData('match')(inst) && 'showTeamBox' in inst.data);
-    if (!view) return null;
-    const common = { view, tableId: String(view.calcTableId), round: view.round };
-
-    if (heading) {
-      const room = /open/i.test(cell.textContent) ? 'OP' : 'CL';
-      return { type: 'players', room, ...common };
-    }
-
-    const row = cell.parentElement;
-    const board = Number(row.cells[0].textContent.trim());
+  function describeScoreCardRow(row, room, view = scoreCardView(row)) {
+    const board = view && row.cells.length > 12 && Number(row.cells[0].textContent.trim());
     const line = board && view.match.cardLines.find(l => l.board === board);
     if (!line || line.notVisibleLine) return null;
     const replayCols = view.$miniSessionHelper.isAdaptiveBidOnly(view.screenMiniSession) ? 0 : 1;
-    const isOpen = cell.cellIndex === 1 + replayCols;
-    if (!isOpen && cell.cellIndex !== 8 + 2 * replayCols) return null;
+    const isOpen = room === 'OP';
+    const contract = isOpen ? 1 + replayCols : 8 + 2 * replayCols;
     return {
-      type: 'auction', room: isOpen ? 'OP' : 'CL', board,
-      result: isOpen ? line.openResult : line.closedResult, ...common
+      view, room, board,
+      tableId: String(view.calcTableId),
+      sessionId: view.screenMiniSession.miniSessionId,
+      ns: isOpen ? view.match.homeTeam : view.match.visitingTeam,
+      round: view.round,
+      cells: { contract: row.cells[contract], lead: row.cells[contract + 2] },
+      result: isOpen ? line.openResult : line.closedResult
     };
+  }
+
+  function describeScoreCardCell(cell) {
+    if (cell.classList.contains('score--room')) {
+      const view = scoreCardView(cell);
+      const room = /open/i.test(cell.textContent) ? 'OP' : 'CL';
+      return view && { type: 'players', room, view, tableId: String(view.calcTableId), round: view.round };
+    }
+    if (!cell.closest('.score--container tbody') || cell.closest('.lb-play-row')) return null;
+    const view = scoreCardView(cell);
+    const info = ['OP', 'CL'].map(room => describeScoreCardRow(cell.parentElement, room, view))
+      .find(i => i && i.cells.contract === cell);
+    return info ? { type: 'auction', ...info } : null;
   }
 
   function describe(cell) {
@@ -201,8 +213,7 @@
   }
 
   // -> { hands: {N: {S: ['A', ...], ...}}, names, calls, cards: [{seat, suit, rank}], winners, claim }
-  function loadPlay({ sessionId, board, room, tableId, line }) {
-    const ns = room === 'OP' ? line.registrations.HOME : line.registrations.VISITING;
+  function loadPlay({ sessionId, board, room, tableId, ns }) {
     return cached(['play', sessionId, board, room, tableId].join('|'), Infinity, async () => {
       const events = await getJson('watch', sessionId, ns, board);
       const full = events.find(e => e.tt === 'FULL');
@@ -403,13 +414,13 @@
     return added;
   }
 
-  function updatePlayersCell(info) {
-    const { view, cells } = info;
-    const td = insertAfter(cells.room, 'td', 'lb-players');
+  // Fills a cell with the diagram for info's room, unless it already shows that line-up.
+  function updatePlayersCell(td, info) {
+    const { view, line } = info;
     // Rosters may arrive after the results, and are needed to tell surnames apart.
     const rosters = Object.keys(view.$store.registration.registrations || {}).length;
-    const key = [info.sessionId, info.board, info.round, info.tableId, info.room, rosters,
-      !!info.line.openNs, !!info.line.closedNs].join('|');
+    const key = JSON.stringify([info.sessionId, info.board, info.round, info.tableId, info.room, rosters,
+      ...(info.room === 'OP' ? [line.openNs, line.openEw] : [line.closedNs, line.closedEw])]);
     if (td.dataset.key === key) return;
     td.dataset.key = key;
     loadPlayers(info).then(players => {
@@ -425,44 +436,94 @@
     }).catch(err => console.warn('[LoveBridge hover]', err));
   }
 
-  // ── Board summary: play record below a room's row ────────────
+  // ── Play record below the row of a clicked lead ──────────────
 
   const playKey = info => [info.sessionId, info.board, info.tableId, info.room].join('|');
   const hasPlay = info => !!(info.result && info.result.lead && info.view.isRenderReplayButton(info.result));
+
+  function describeLead(cell) {
+    const row = cell && cell.parentElement;
+    if (!row) return null;
+    const info = row.classList.contains('frequency--tr')
+      ? describeSummaryRow(row)
+      : ['OP', 'CL'].map(room => describeScoreCardRow(row, room)).find(i => i && i.cells.lead === cell);
+    return info && info.cells.lead === cell && hasPlay(info) ? info : null;
+  }
+
+  function markLead(info) {
+    const { lead } = info.cells;
+    if (lead.classList.contains('lb-lead') === hasPlay(info)) return;
+    lead.classList.toggle('lb-lead');
+    lead.title = hasPlay(info) ? 'Step through the play' : '';
+  }
 
   function playRowBelow(row) {
     const next = row.nextElementSibling;
     return next && next.classList.contains('lb-play-row') ? next : null;
   }
 
-  // Fits a room's row to whether a play record is open below it.
+  // The table's own row that a play row belongs to
+  function ownerOf(playRow) {
+    let row = playRow.previousElementSibling;
+    while (row && row.matches('.lb-play-row, .lb-spacer')) row = row.previousElementSibling;
+    return row;
+  }
+
+  // Fits a row to whether a play record is open below it.
   function layoutPlay(row) {
     const playRow = playRowBelow(row);
+    const leadCell = playRow && row.cells[playRow.dataset.lead];
     row.classList.toggle('lb-expanded', !!playRow);
-    // Cells shared by both rooms (teams, IMPs) must also span a play row between the rooms.
     for (const td of row.cells) {
+      // Cells shared by both rooms (teams, IMPs) must also span a play row between the rooms.
       if (td.rowSpan > 1) td.rowSpan = playRow ? 3 : 2;
+      td.classList.toggle('lb-lead-open', td === leadCell);
     }
-    if (!playRow) return;
+    if (!leadCell) return;
 
-    // Centre the diagram (not the auction beside it) under the opening lead. The panel is positioned absolutely so that its
-    // width doesn't stretch the table's columns, so the row needs an explicit height.
+    // Centre the diagram (not the auction beside it) under the opening lead. The panel is
+    // positioned absolutely so that its width doesn't stretch the table's columns, so the
+    // row needs an explicit height.
     const host = playRow.cells[0];
     const panel = host.firstElementChild;
-    const lead = summaryCells(row).lead.getBoundingClientRect();
+    const lead = leadCell.getBoundingClientRect();
     const table = row.closest('table').getBoundingClientRect();
-    const middle = (panel.querySelector('.lb-trick') || panel).getBoundingClientRect();
-    const middleOffset = middle.left + middle.width / 2 - panel.getBoundingClientRect().left;
-    const wanted = lead.left + lead.width / 2 - middleOffset;
-    const left = Math.max(table.left + 6, Math.min(table.right - panel.offsetWidth - 6, wanted));
+    const place = () => {
+      const middle = (panel.querySelector('.lb-trick') || panel).getBoundingClientRect();
+      const middleOffset = middle.left + middle.width / 2 - panel.getBoundingClientRect().left;
+      const wanted = lead.left + lead.width / 2 - middleOffset;
+      const left = Math.max(table.left + 6, Math.min(table.right - panel.offsetWidth - 6, wanted));
+      return { left, off: left - wanted };
+    };
+    // The auction goes on the left, unless that would push the diagram well away from the lead.
+    panel.classList.remove('lb-auction-right');
+    let { left, off } = place();
+    if (off > 20) {
+      panel.classList.add('lb-auction-right');
+      const flipped = place();
+      if (Math.abs(flipped.off) < off) left = flipped.left;
+      else panel.classList.remove('lb-auction-right');
+    }
     panel.style.left = Math.round(left - host.getBoundingClientRect().left) + 'px';
     host.style.height = panel.offsetHeight + 12 + 'px';
   }
 
-  function closePlay(row) {
-    const playRow = playRowBelow(row);
-    if (playRow) playRow.remove();
-    layoutPlay(row);
+  function closePlay(playRow) {
+    const row = ownerOf(playRow);
+    const spacer = playRow.nextElementSibling;
+    if (spacer && spacer.classList.contains('lb-spacer')) spacer.remove();
+    playRow.remove();
+    if (row) layoutPlay(row);
+  }
+
+  // Closes play records whose board is no longer shown, and re-fits the others.
+  function syncPlayRows() {
+    document.querySelectorAll('.lb-play-row').forEach(playRow => {
+      const row = ownerOf(playRow);
+      const info = row && describeLead(row.cells[playRow.dataset.lead]);
+      if (info && playKey(info) === playRow.dataset.key) layoutPlay(row);
+      else closePlay(playRow);
+    });
   }
 
   function scrollParent(el) {
@@ -481,7 +542,7 @@
     playRow.cells[0].replaceChildren(panel);
     layoutPlay(row);
     document.querySelectorAll('.lb-play-row').forEach(other => {
-      if (other !== playRow) closePlay(other.previousElementSibling);
+      if (other !== playRow) closePlay(other);
     });
     const moved = row.getBoundingClientRect().top - top;
     if (moved) scrollParent(row).scrollBy({ top: moved, behavior: 'instant' });
@@ -489,13 +550,16 @@
   }
 
   async function togglePlay(info) {
-    const row = info.cells.room.parentElement;
-    if (playRowBelow(row)) return closePlay(row);
+    const row = info.cells.lead.parentElement;
+    const inSummary = row.classList.contains('frequency--tr');
+    const existing = playRowBelow(row);
+    if (existing && existing.dataset.key === playKey(info)) return closePlay(existing);
 
     // One cell per run of columns that isn't covered by a cell spanning both rooms
     const playRow = h('tr', 'lb-play-row');
     playRow.classList.add(...Array.from(row.classList).filter(c => /^team_/.test(c)));
     playRow.dataset.key = playKey(info);
+    playRow.dataset.lead = info.cells.lead.cellIndex;
     let run = null;
     for (const td of row.cells) {
       if (getComputedStyle(td).display === 'none') continue;
@@ -509,25 +573,30 @@
       }
     }
     const host = playRow.cells[0];
-    if (info.room === 'CL') { // nothing spans past the closed room, so fill the whole width
+    if (!inSummary || info.room === 'CL') { // no cells spanning past this row, so fill the whole width
       host.colSpan = Array.from(row.closest('table').tHead.rows[0].cells)
         .filter(th => getComputedStyle(th).display !== 'none')
         .reduce((n, th) => n + th.colSpan, 0);
     }
     host.append(h('div', 'lb-play', 'Loading play…'));
     row.after(playRow);
+    if (!inSummary) {
+      // The score card stripes every other row: a hidden second row keeps the stripes in step.
+      playRow.after(h('tr', 'lb-spacer'));
+      playRow.style.backgroundColor = getComputedStyle(row).backgroundColor;
+    }
     layoutPlay(row);
     latestPlay = playRow;
     let panel;
     try {
-      panel = playPanel(info, await loadPlay(info), () => closePlay(row));
+      panel = playPanel(info, await loadPlay(info), () => closePlay(playRow));
     } catch (err) {
       console.warn('[LoveBridge hover]', err);
       panel = h('div', 'lb-play', 'Play record not available');
     }
     // Skip if it was closed, or another lead was clicked, while loading
     if (!playRow.isConnected) return;
-    if (latestPlay !== playRow) return closePlay(row);
+    if (latestPlay !== playRow) return closePlay(playRow);
     showPlay(row, playRow, panel);
     panel.focus({ preventScroll: true });
   }
@@ -604,8 +673,8 @@
 
   document.addEventListener('click', e => {
     const cell = e.target.closest && e.target.closest('td.lb-lead');
-    const info = cell && describeSummaryRow(cell.parentElement);
-    if (info && info.cells.lead === cell && hasPlay(info)) togglePlay(info);
+    const info = cell && describeLead(cell);
+    if (info) togglePlay(info);
   });
 
   // ── Keeping the board summary up to date ─────────────────────
@@ -629,26 +698,89 @@
       rows.forEach(row => {
         const info = describeSummaryRow(row, view);
         if (!info) return;
-        updatePlayersCell(info);
-        const lead = info.cells.lead;
-        if (lead.classList.contains('lb-lead') !== hasPlay(info)) {
-          lead.classList.toggle('lb-lead');
-          lead.title = hasPlay(info) ? 'Step through the play' : '';
-        }
-        // Close a play record that belongs to a board no longer shown
-        const open = playRowBelow(row);
-        if (open && open.dataset.key !== playKey(info)) open.remove();
-        layoutPlay(row);
+        updatePlayersCell(insertAfter(info.cells.room, 'td', 'lb-players'), info);
+        markLead(info);
       });
     });
   }
 
+  // ── Tables page: players columns ─────────────────────────────
+
+  function syncTablesPage() {
+    document.querySelectorAll('table.tables--table').forEach(table => {
+      const view = table.querySelector('tr[data-table-id]') && findComponent(table, hasData('tables'));
+      if (!view || view.screenMiniSession.type !== 'TEAM' || !table.tHead) return;
+      table.classList.add('lb-tables');
+
+      // Two columns after "Visiting Team", in each row
+      const addColumns = (row, tag) => {
+        const open = insertAfter(row.cells[2], tag, 'lb-open');
+        const closed = insertAfter(open, tag, 'lb-closed');
+        open.classList.add('lb-players');
+        closed.classList.add('lb-players');
+        return [open, closed];
+      };
+      const label = (row, texts) => addColumns(row, 'th').forEach((th, i) => {
+        if (th.textContent !== texts[i]) th.textContent = texts[i];
+      });
+      const [head, subHead] = table.tHead.rows;
+      label(head, ['Open', 'Closed']);
+      if (subHead) label(subHead, ['Players', 'Players']);
+
+      const { miniSessionId, roundGroups, arrangeType } = view.screenMiniSession;
+      table.querySelectorAll('tr[data-table-id]').forEach(row => {
+        const [open, closed] = addColumns(row, 'td');
+        const match = view.tables.find(t => String(t.calcTableId) === row.dataset.tableId);
+        if (!match || !match.watchable) { // a bye, or not started
+          [open, closed].forEach(td => {
+            if (td.firstChild) td.replaceChildren();
+            delete td.dataset.key;
+          });
+          return;
+        }
+        const pair = (players, a, b) => players && players[a] != null ? [players[a], players[b]] : null;
+        const { openPlayers: op, closePlayers: cl } = match;
+        const info = {
+          view, sessionId: miniSessionId, tableId: match.calcTableId,
+          round: arrangeType !== 'KNOCK_OUT' && roundGroups > 1 ? Math.ceil(match.round / roundGroups) : match.round,
+          line: {
+            openNs: pair(op, 'NORTH', 'SOUTH'), openEw: pair(op, 'EAST', 'WEST'),
+            closedNs: pair(cl, 'NORTH', 'SOUTH'), closedEw: pair(cl, 'EAST', 'WEST')
+          }
+        };
+        updatePlayersCell(open, { ...info, room: 'OP' });
+        updatePlayersCell(closed, { ...info, room: 'CL' });
+      });
+    });
+  }
+
+  // ── Match score card: clickable leads ────────────────────────
+
+  function syncScoreCards() {
+    document.querySelectorAll('.score--container table').forEach(table => {
+      const rows = table.tHead ? Array.from(table.tBodies[0].rows) : [];
+      const view = rows.length && scoreCardView(table);
+      if (!view || view.screenMiniSession.type !== 'TEAM') return;
+      rows.forEach(row => ['OP', 'CL'].forEach(room => {
+        const info = describeScoreCardRow(row, room, view);
+        if (info) markLead(info);
+      }));
+    });
+  }
+
+  function syncAll() {
+    syncSummaries();
+    syncTablesPage();
+    syncScoreCards();
+    syncPlayRows();
+  }
+
   let syncTimer = null;
   new MutationObserver(() => {
-    if (!syncTimer) syncTimer = setTimeout(() => { syncTimer = null; syncSummaries(); }, 50);
+    if (!syncTimer) syncTimer = setTimeout(() => { syncTimer = null; syncAll(); }, 50);
   }).observe(document.body, { childList: true, subtree: true, characterData: true });
-  window.addEventListener('resize', syncSummaries);
-  syncSummaries();
+  window.addEventListener('resize', syncAll);
+  syncAll();
 
   // ── Styles ───────────────────────────────────────────────────
 
@@ -700,12 +832,14 @@
     .lb-summary > thead > tr:first-child > th:nth-child(3),
     .lb-summary tr.frequency--tr > td[rowspan]:nth-child(2),
     .lb-summary tr.frequency--tr > td[rowspan]:nth-child(3) { width: 90px; max-width: 110px; font-size: 14px; line-height: 1.2; }
-    .lb-summary td.lb-lead { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
-    .lb-summary td.lb-lead:hover { background: #cfe3e1; }
-    .lb-summary th.lb-players { text-align: center; }
-    .lb-summary td.lb-players { padding: 4px 6px; }
+    td.lb-lead { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+    td.lb-lead:hover, td.lb-lead-open { background: #cfe3e1 !important; }
+    .lb-spacer { display: none; }
+    th.lb-players { text-align: center; }
+    td.lb-players { padding: 4px 6px; }
+    .lb-tables tbody td { vertical-align: middle; }
 
-    .lb-summary .lb-mini-seats { /* .lb-summary: outrank the site's own table styles */
+    td.lb-players .lb-mini-seats { /* td.lb-players: outrank the site's own table styles */
       padding: 0;
       background: none;
       box-shadow: none;
@@ -728,7 +862,6 @@
 
     /* Play record */
     .lb-summary .lb-expanded > td[rowspan] { vertical-align: top; padding-top: 11px; } /* level with the open room */
-    .lb-summary .lb-expanded > td.lb-lead { background: #cfe3e1; }
     .lb-play-row > td { position: relative; padding: 0; border: none; background: none; box-shadow: none; }
     .lb-play-row .lb-play {
       position: absolute;
@@ -755,6 +888,8 @@
     .lb-play .lb-suit-D { color: #f0893f; }
     .lb-play .lb-suit-C { color: #208650; }
     .lb-play-auction { grid-row: 1 / span 2; width: 190px; padding-right: 14px; border-right: 1px solid #d5dfe5; }
+    .lb-auction-right .lb-play-auction { grid-column: 2; padding: 22px 0 0 14px; border-right: none; border-left: 1px solid #d5dfe5; }
+    .lb-auction-right .lb-deal, .lb-auction-right .lb-play-controls { grid-column: 1; }
     .lb-play .lb-hover-auction { min-width: 0; }
     .lb-play .lb-hover-auction tr { background: none !important; } /* no zebra stripes */
     .lb-play .lb-hover-auction th { background: #3f5473; color: #fff; }

@@ -10,8 +10,12 @@ An unofficial Chrome extension that adds some extras to [vugraph.lovebridge.com]
 - Hover "Open" or "Closed" to see the players' full names.
 - Click an opening lead to step through the play, with the auction alongside. Use the buttons or the ← → keys; Esc closes it.
 
+**On the Tables page**
+- Shows the players in the open and closed rooms of each match.
+
 **On a match score card**
 - Hover a contract for the auction, or a room name for the players.
+- Click an opening lead to step through the play.
 
 **While kibitzing**
 - Step through the auction one bid at a time.
