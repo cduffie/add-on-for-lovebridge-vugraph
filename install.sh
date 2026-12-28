@@ -6,7 +6,7 @@ set -euo pipefail
 REPO="${LB_REPO:-cduffie/add-on-for-lovebridge-vugraph}"
 URL="${LB_URL:-https://github.com/$REPO/archive/refs/heads/main.tar.gz}"
 DEST="${LB_DEST:-$HOME/lovebridge-extension}"
-FILES="manifest.json content.js hover.js"
+FILES="manifest.json content.js hover.js icons/16.png icons/32.png icons/48.png icons/128.png"
 
 main() {
   local tmp f old new
@@ -30,7 +30,7 @@ main() {
   new="$(version "$tmp/ext")"
   old=""
   [ -e "$DEST" ] && old="$(version "$DEST")"
-  mkdir -p "$DEST"
+  mkdir -p "$DEST/icons"
   for f in $FILES; do cp "$tmp/ext/$f" "$DEST/$f"; done
 
   echo

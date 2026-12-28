@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "LoveBridge Auction Stepper",
-  "version": "1.6",
+  "name": "Lovebridge VG Helper",
+  "version": "1.7",
   "description": "Step through bridge auctions bid-by-bid, and hover board summaries to see auctions and players, on vugraph.lovebridge.com",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
   "content_scripts": [
     {
       "matches": [

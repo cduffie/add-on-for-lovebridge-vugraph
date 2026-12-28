@@ -1,4 +1,4 @@
-# Add-on for LoveBridge Vugraph
+# Lovebridge VG Helper
 
 An unofficial Chrome extension that adds some extras to [vugraph.lovebridge.com](https://vugraph.lovebridge.com). Not affiliated with LoveBridge.
 
@@ -30,7 +30,7 @@ Then, the first time only:
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and choose the `lovebridge-extension` folder in your home folder.
 
-Keep that folder: Chrome runs the extension from it. The extension is listed as "LoveBridge Auction Stepper".
+Keep that folder: Chrome runs the extension from it.
 
 ## Update
 
