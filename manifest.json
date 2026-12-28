@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "LoveBridge Auction Stepper",
+  "version": "1.6",
+  "description": "Step through bridge auctions bid-by-bid, and hover board summaries to see auctions and players, on vugraph.lovebridge.com",
+  "content_scripts": [
+    {
+      "matches": [
+        "*://vugraph.lovebridge.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://vugraph.lovebridge.com/*"
+      ],
+      "js": [
+        "hover.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ],
+  "minimum_chrome_version": "111"
+}
