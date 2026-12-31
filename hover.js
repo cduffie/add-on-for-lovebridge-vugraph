@@ -3,6 +3,8 @@
 //   - click an opening lead     -> step through the play in an extra row below it
 //     (also on the match score card)
 //
+// Live table: step back through the cards already played, and return to live.
+//
 // Tables page: the same player diagrams, one column per room.
 //
 // Hover previews on the board summary and the match score card:
@@ -768,7 +770,191 @@
     });
   }
 
+  // ── Live table: look back through the cards already played ───
+
+  // Everything that happens at a live table reaches the site's table component through its
+  // processEvent(). While looking back, new events are held in a queue instead, and the
+  // site's own game state is set to an earlier card and redrawn. Going back to live restores
+  // the state and then plays the queue.
+
+  const liveTables = new WeakMap(); // table component -> our state for it
+
+  function hookLiveTable(view) {
+    const state = { view, queue: null, saved: null, cards: [], pos: 0, bar: null, process: view.processEvent };
+    view.processEvent = (event, quick) => {
+      if (state.queue) {
+        state.queue.push(event);
+        return;
+      }
+      state.process(event, quick);
+      updateLiveBar(state);
+    };
+    liveTables.set(view, state);
+    return state;
+  }
+
+  const playedCards = game => game.playing.flatMap(trick => trick.playedCards);
+
+  function startReview(state) {
+    const game = state.view._game;
+    const field = state.view._battleField;
+    if (field.cancelAnimation) field.cancelAnimation(); // finishes a card that is still moving
+    state.queue = [];
+    state.cards = playedCards(game);
+    state.pos = state.cards.length;
+    state.game = game;
+    state.field = field;
+    state.saved = {
+      playing: game.playing,
+      inPlayContainer: game.result ? game.inPlayContainer : game.playing[game.playing.length - 1].playedCards.slice(),
+      nextPlayer: game.nextPlayer,
+      numberOfTrick: game.numberOfTrick,
+      result: game.result,
+      claimInProgress: game.claimInProgress,
+      claimInstance: game.claimInstance,
+      ddsProgress: game.ddsProgress
+    };
+    state.inPlay = state.cards.map(c => c.card.inPlay);
+    // The site finishes these a moment after their event, so they may still be on their way.
+    game.addInPlayCard = () => {};
+    game.endGame = payload => state.queue.unshift({ tt: 'END_GAME', payload });
+    // Double-dummy results for the live position would be stored against the wrong trick.
+    field.ddsHandler.ddsResponseResolver = () => {};
+  }
+
+  function redrawTable({ view, field, game }) {
+    field.initCanvas();
+    view.$refs.infoTab.$refs.playHistory.setTricks(game);
+    field.showTrick(game.playing.length || 1);
+  }
+
+  // Shows the table as it was after `n` cards.
+  function reviewTo(state, n) {
+    if (!state.queue) startReview(state);
+    const { game, field, cards, saved } = state;
+    state.pos = n = Math.max(0, Math.min(cards.length, n));
+
+    const Trick = saved.playing[0].constructor;
+    game.playing = [];
+    for (let i = 0; i < n; i += 4) {
+      const trick = new Trick(null);
+      cards.slice(i, Math.min(i + 4, n)).forEach(c => trick.addCard(c));
+      if (trick.playedCards.length === 4) trick.setWinner(saved.playing[i / 4].winnerDirection);
+      game.playing.push(trick);
+    }
+    cards.forEach((c, i) => { c.card.inPlay = i >= n; });
+    game.inPlayContainer = n ? game.playing[game.playing.length - 1].playedCards.slice() : [];
+    game.nextPlayer = n < cards.length ? cards[n].direction : saved.nextPlayer;
+    game.numberOfTrick = new Map();
+    game.computeTrickCounts();
+    game.result = null;
+    game.claimInProgress = false;
+    game.claimInstance = null;
+    game.ddsProgress = false;
+    field.undoClaim(); // hides the claim and result boxes
+    field.infos.boardResult.show = false;
+    field.infos.claimExplanation.show = false;
+    redrawTable(state);
+    updateLiveBar(state);
+  }
+
+  async function backToLive(state) {
+    const { view, game, field, queue, saved } = state;
+    if (!queue || !saved) return;
+    Object.assign(game, saved);
+    state.cards.forEach((c, i) => { c.card.inPlay = state.inPlay[i]; });
+    state.saved = null; // from here on, only the queue is left to play
+    delete game.addInPlayCard;
+    delete game.endGame;
+    delete field.ddsHandler.ddsResponseResolver;
+    updateLiveBar(state);
+    redrawTable(state);
+
+    // A full update (sent after a reconnection) replaces everything before it.
+    const full = queue.map(e => e.tt).lastIndexOf('FULL');
+    if (full > 0) queue.splice(0, full);
+    while (queue.length) {
+      const event = queue.shift();
+      try {
+        state.process(event, true);
+      } catch (err) {
+        console.warn('[LoveBridge hover]', err);
+      }
+      // The site shows a result 300 ms after its event; let it do so before the next board.
+      if (event.tt === 'END_GAME' && queue.length) await new Promise(done => setTimeout(done, 350));
+    }
+    state.queue = null;
+    if (view._game === game && game.ddsProgress) { // ask for the current double-dummy results
+      field.ddsHandler.unsubscribe();
+      field.ddsHandler.subscribe();
+    }
+    state.game = view._game;
+    state.field = view._battleField;
+    redrawTable(state);
+    updateLiveBar(state);
+  }
+
+  function liveBar(state) {
+    const button = (label, title, target) => {
+      const b = h('button', '', label);
+      b.type = 'button';
+      b.title = title;
+      b.addEventListener('click', () => reviewTo(state, target(state.queue ? state.pos : playedCards(state.view._game).length)));
+      return b;
+    };
+    const back = [button('⏮', 'Before the opening lead', () => 0),
+      button('«', 'Previous trick', n => (Math.ceil(n / 4) - 1) * 4), button('‹', 'Previous card', n => n - 1)];
+    const forward = [button('›', 'Next card', n => n + 1), button('»', 'Next trick', n => (Math.floor(n / 4) + 1) * 4)];
+    const live = h('button', 'lb-live-return', 'Back to live');
+    live.type = 'button';
+    live.title = 'Show the current position, including any cards played since';
+    live.addEventListener('click', () => backToLive(state));
+    const bar = h('div', 'lb-live-bar', ...back, ...forward, live);
+    bar.addEventListener('click', e => e.stopPropagation()); // the table has its own click handling
+    Object.assign(state, { bar, back, forward });
+    return bar;
+  }
+
+  function updateLiveBar(state) {
+    const { view, bar, saved, queue } = state;
+    if (!bar) return;
+    const game = view._game;
+    const field = view._battleField;
+    const count = game && game.live && game.contract ? playedCards(game).length : 0;
+    const shown = !!saved || (!queue && count > 0);
+    bar.style.display = shown ? '' : 'none';
+    bar.classList.toggle('lb-reviewing', !!saved);
+    if (!shown) return;
+    state.back.forEach(b => { b.disabled = saved ? state.pos === 0 : false; });
+    state.forward.forEach(b => { b.disabled = !saved || state.pos === state.cards.length; });
+
+    // Just below the table; as hand diagrams, South's hand is there, so to the left of it.
+    // In percentages, so that it stays there when the window changes.
+    const beside = !!view.$store.screen.showHandDiagram;
+    bar.classList.toggle('lb-beside', beside);
+    const canvas = field.canvas.getBoundingClientRect();
+    const box = bar.parentElement.getBoundingClientRect();
+    const table = field.measurement.tableRect;
+    const scale = canvas.width / field.measurement.cvasWidth;
+    const x = canvas.left - box.left + (table.getX() + (beside ? 0 : table.getWidth() / 2)) * scale;
+    const y = canvas.top - box.top + (table.getY() + table.getHeight()) * scale;
+    bar.style.left = (x / box.width * 100).toFixed(2) + '%';
+    bar.style.top = (y / box.height * 100).toFixed(2) + '%';
+  }
+
+  function syncLiveTables() {
+    document.querySelectorAll('.canvas--container, .match-view--canvas-container').forEach(container => {
+      const view = findComponent(container, inst =>
+        !!inst.data && 'kibitzId' in inst.data && 'playerId' in inst.data && !!inst.ctx.processEvent);
+      if (!view) return;
+      const state = liveTables.get(view) || hookLiveTable(view);
+      if (!state.bar || state.bar.parentElement !== container) container.append(liveBar(state));
+      updateLiveBar(state);
+    });
+  }
+
   function syncAll() {
+    syncLiveTables();
     syncSummaries();
     syncTablesPage();
     syncScoreCards();
@@ -859,6 +1045,18 @@
       color: #222;
     }
     .lb-mini-seats .lb-seat b { color: #469d97; font-size: 9px; }
+
+    /* Live table: looking back */
+    .lb-live-bar { position: absolute; z-index: 2; transform: translate(-50%, 6px); display: flex; gap: 3px; padding: 3px; border-radius: 5px; white-space: nowrap; }
+    .lb-live-bar.lb-beside { transform: translate(calc(-100% - 8px), 6px); }
+    .lb-live-bar.lb-reviewing { background: #f3a552; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
+    .lb-live-bar button { min-width: 26px; height: 22px; padding: 0 6px; border: none; border-radius: 3px; background: #469d97; color: #fff; font-size: 13px; line-height: 1; }
+    .lb-live-bar button:hover:not(:disabled) { background: #347c77; }
+    .lb-live-bar button:disabled { opacity: .45; }
+    .lb-live-bar .lb-live-return { background: #be4534; font-weight: 600; }
+    .lb-live-bar .lb-live-return:hover { background: #9c3527 !important; }
+    .lb-live-bar:not(.lb-reviewing) :is(button:disabled, .lb-live-return) { display: none; }
+    :has(> .lb-reviewing) .dds-button-container { visibility: hidden; }
 
     /* Play record */
     .lb-summary .lb-expanded > td[rowspan] { vertical-align: top; padding-top: 11px; } /* level with the open room */

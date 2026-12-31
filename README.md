@@ -17,6 +17,9 @@ An unofficial Chrome extension that adds some extras to [vugraph.lovebridge.com]
 - Hover a contract for the auction, or a room name for the players.
 - Click an opening lead to step through the play.
 
+**While watching a live table**
+- Step back through the cards already played. New cards stay hidden until you click "Back to live".
+
 **While kibitzing**
 - Step through the auction one bid at a time.
 
