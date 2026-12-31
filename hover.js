@@ -932,19 +932,47 @@
     state.back.forEach(b => { b.disabled = saved ? state.pos === 0 : !canGoBack; });
     state.forward.forEach(b => { b.disabled = !saved || state.pos === state.cards.length; });
 
-    // Just below the table; as hand diagrams, South's hand is there, so to the left of it.
-    // In percentages, so that it stays there when the window changes.
-    const beside = !!view.$store.screen.showHandDiagram;
-    bar.classList.toggle('lb-beside', beside);
-    const canvas = field.canvas.getBoundingClientRect();
+    placeLiveBar(state);
+  }
+
+  // Puts the bar in the gap between the table and South's cards, or left of South's hand when
+  // the hands are shown as diagrams. In a small window, where it would have to shrink too
+  // much to fit there, it goes in the empty space below everything instead.
+  function placeLiveBar({ view, bar }) {
+    const field = view._battleField;
     const box = bar.parentElement.getBoundingClientRect();
-    if (!box.width || !box.height) return; // not laid out yet
-    const table = field.measurement.tableRect;
-    const scale = canvas.width / field.measurement.cvasWidth;
-    const x = canvas.left - box.left + (table.getX() + (beside ? 0 : table.getWidth() / 2)) * scale;
-    const y = canvas.top - box.top + (table.getY() + table.getHeight()) * scale;
-    bar.style.left = (x / box.width * 100).toFixed(2) + '%';
-    bar.style.top = (y / box.height * 100).toFixed(2) + '%';
+    const canvas = field.canvas.getBoundingClientRect();
+    if (!box.width || !canvas.width || !bar.offsetWidth) return; // not laid out yet
+    const { tableRect, tableFrameWidth, cvasWidth, cvasHeight, bottomMarginPx, calculatedCardHeight } = field.measurement;
+    const scale = canvas.width / cvasWidth;
+    const tableLeft = (tableRect.getX() - tableFrameWidth) * scale;
+    const tableBottom = (tableRect.getY() + tableRect.getHeight() + tableFrameWidth) * scale;
+    const cardsTop = (cvasHeight - bottomMarginPx - calculatedCardHeight) * scale;
+    const width = bar.offsetWidth;
+    const height = bar.offsetHeight;
+
+    let centre = (tableRect.getX() + tableRect.getWidth() / 2) * scale;
+    let top;
+    let size;
+    if (view.$store.screen.showHandDiagram) {
+      size = Math.min(1, (tableLeft - 8) / width);
+      centre = tableLeft - 4 - width * size / 2;
+      top = tableBottom + 4;
+    } else {
+      size = Math.min(1, (cardsTop - tableBottom - 2) / height);
+      top = tableBottom + (cardsTop - tableBottom - height * size) / 2;
+    }
+    const spaceBelow = bar.parentElement.parentElement.getBoundingClientRect().bottom - box.bottom;
+    if (size < 0.8 && spaceBelow > height + 8) {
+      size = 1;
+      centre = canvas.width / 2;
+      top = box.bottom + 6 - canvas.top;
+    }
+    size = Math.max(size, 0.6);
+    // In percentages, so that it stays there while the window changes
+    bar.style.left = ((canvas.left - box.left + centre) / box.width * 100).toFixed(2) + '%';
+    bar.style.top = ((canvas.top - box.top + top) / box.height * 100).toFixed(2) + '%';
+    bar.style.transform = `translateX(-50%) scale(${size.toFixed(3)})`;
   }
 
   function syncLiveTables() {
@@ -953,7 +981,11 @@
         !!inst.data && 'kibitzId' in inst.data && 'playerId' in inst.data && !!inst.ctx.processEvent);
       if (!view) return;
       const state = liveTables.get(view) || hookLiveTable(view);
-      if (!state.bar || state.bar.parentElement !== container) container.append(liveBar(state));
+      if (!state.bar || state.bar.parentElement !== container) {
+        container.append(liveBar(state));
+        // The site resizes the table a moment after the window
+        new ResizeObserver(() => updateLiveBar(state)).observe(container);
+      }
       updateLiveBar(state);
     });
   }
@@ -1049,8 +1081,7 @@
     .lb-mini-seats .lb-seat b { color: #469d97; font-size: 9px; }
 
     /* Live table: looking back */
-    .lb-live-bar { position: absolute; z-index: 2; transform: translate(-50%, 6px); display: flex; gap: 3px; padding: 3px; border-radius: 5px; white-space: nowrap; }
-    .lb-live-bar.lb-beside { transform: translate(calc(-100% - 8px), 6px); }
+    .lb-live-bar { position: absolute; z-index: 2; transform-origin: top center; display: flex; gap: 3px; padding: 3px; border-radius: 5px; white-space: nowrap; }
     .lb-live-bar.lb-reviewing { background: #f3a552; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
     .lb-live-bar button { min-width: 26px; height: 22px; padding: 0 6px; border: none; border-radius: 3px; background: #469d97; color: #fff; font-size: 13px; line-height: 1; }
     .lb-live-bar button:hover:not(:disabled) { background: #347c77; }
