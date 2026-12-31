@@ -1055,7 +1055,7 @@
     .lb-live-bar button:disabled { opacity: .45; }
     .lb-live-bar .lb-live-return { background: #be4534; font-weight: 600; }
     .lb-live-bar .lb-live-return:hover { background: #9c3527 !important; }
-    .lb-live-bar:not(.lb-reviewing) :is(button:disabled, .lb-live-return) { display: none; }
+    .lb-live-bar:not(.lb-reviewing) .lb-live-return { visibility: hidden; } /* keeps its space, so that no button moves */
     :has(> .lb-reviewing) .dds-button-container { visibility: hidden; }
 
     /* Play record */
