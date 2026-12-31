@@ -868,7 +868,11 @@
     delete game.endGame;
     delete field.ddsHandler.ddsResponseResolver;
     updateLiveBar(state);
-    redrawTable(state);
+    try {
+      redrawTable(state);
+    } catch (err) {
+      console.warn('[LoveBridge hover]', err);
+    }
 
     // A full update (sent after a reconnection) replaces everything before it.
     const full = queue.map(e => e.tt).lastIndexOf('FULL');
@@ -890,8 +894,8 @@
     }
     state.game = view._game;
     state.field = view._battleField;
-    redrawTable(state);
     updateLiveBar(state);
+    redrawTable(state);
   }
 
   function liveBar(state) {
@@ -920,12 +924,12 @@
     if (!bar) return;
     const game = view._game;
     const field = view._battleField;
-    const count = game && game.live && game.contract ? playedCards(game).length : 0;
-    const shown = !!saved || (!queue && count > 0);
+    const shown = !!(game && game.live && game.boardNumber);
+    const canGoBack = shown && !queue && !!game.contract && playedCards(game).length > 0;
     bar.style.display = shown ? '' : 'none';
     bar.classList.toggle('lb-reviewing', !!saved);
     if (!shown) return;
-    state.back.forEach(b => { b.disabled = saved ? state.pos === 0 : false; });
+    state.back.forEach(b => { b.disabled = saved ? state.pos === 0 : !canGoBack; });
     state.forward.forEach(b => { b.disabled = !saved || state.pos === state.cards.length; });
 
     // Just below the table; as hand diagrams, South's hand is there, so to the left of it.
@@ -934,6 +938,7 @@
     bar.classList.toggle('lb-beside', beside);
     const canvas = field.canvas.getBoundingClientRect();
     const box = bar.parentElement.getBoundingClientRect();
+    if (!box.width || !box.height) return; // not laid out yet
     const table = field.measurement.tableRect;
     const scale = canvas.width / field.measurement.cvasWidth;
     const x = canvas.left - box.left + (table.getX() + (beside ? 0 : table.getWidth() / 2)) * scale;
@@ -1010,9 +1015,6 @@
     .lb-suit-C { color: #63d28d; }
 
     /* Board summary table */
-    .lb-summary > thead > tr > th:first-child,
-    .lb-summary tr.frequency--tr > td[rowspan]:first-child { display: none; } /* table number */
-    .lb-summary > thead > tr:first-child > th:nth-child(2) { border-top-left-radius: 15px; }
     .lb-summary tr.frequency--tr > td { vertical-align: middle; }
     .lb-summary > thead > tr:first-child > th:nth-child(2),
     .lb-summary > thead > tr:first-child > th:nth-child(3),
